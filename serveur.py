@@ -2,12 +2,14 @@
 """Serveur de No Man's Moon : il met en relation des joueurs et transmet leurs paquets, sans rien savoir de la partie. Il tient aussi la liste des
 parties que des joueurs hébergent chez eux : on les y voit et on va droit chez eux, rien de la partie ne passe alors par ici.
 
-    python3 serveur.py [--adresse 0.0.0.0] [--port 7788] [--parties 50] [--par-adresse 16]
+    python3 serveur.py [--adresse 0.0.0.0] [--port 7788] [--parties 50] [--par-adresse 16] [--lune lune.sqlite]
+
+Avec --lune, il tient aussi la Lune partagée : mille parcelles, qui les tient et ce qu'elles rapportent (lune.py, à côté de lui). C'est la seule chose qu'il garde, dans ce fichier.
 
 Un seul serveur tient toutes les parties, chacune sous son nom, sur un seul port. Chaque Mac calcule toute la partie ; le serveur ne fait que
 passer des ordres, quelques centaines d'octets par seconde et par joueur.
-Rien à installer : Python 3.9 ou plus suffit. Rien n'est gardé ni écrit sur le disque, et aucune adresse ni aucun nom n'est noté dans le journal.
-Les échanges ne sont pas chiffrés : ils ne contiennent que des ordres de jeu.
+Rien à installer : Python 3.9 ou plus suffit. Sans --lune, rien n'est gardé ni écrit sur le disque. Aucune adresse ni aucun nom n'est noté dans le journal.
+Les échanges ne sont pas chiffrés : ils ne contiennent que des ordres de jeu, et l'état de la Lune.
 
 Il est fait pour rester ouvert à tout Internet : nombre de parties et de liaisons limité, en tout et par adresse, débit de chacun freiné,
 paquets courts, et liaisons muettes raccrochées. Celui qui abuse n'attend que lui-même.
@@ -26,16 +28,19 @@ La liste des parties hébergées chez un joueur. Son adresse est celle d'où il 
     V <0> version(16)                             voir la liste, autant de fois que l'on veut
     E <combien> puis, pour chacune : numéro(4) joueurs(1) traits(1) taille(1) nom      traits : 1 chacun sa base, 2 brouillard, 4 même version que celui qui demande
     G <numéro>                                    où la trouver ; réponse : G <port> adresse, ou N 2
+    M <numéro> JSON                               la Lune partagée : voir lune.py ; N 2 si ce serveur n'en tient pas
 Une partie n'est montrée qu'à ceux qui peuvent y entrer : à tous si sa box laisse passer, sinon à ceux qui appellent de la même adresse que lui, donc de chez lui.
 """
 import argparse
 import asyncio
 import ipaddress
+import pathlib
 import random
 import secrets
 import signal
 import socket
 import struct
+import sys
 import time
 
 GUESTS = 3                # places à côté de celui qui ouvre
@@ -57,6 +62,7 @@ rooms = {}
 homes = {}                # numéro : partie hébergée chez un joueur
 lines = set()
 calls = {}                # adresse : liaisons ouvertes, appels récents
+moon = None               # la Lune partagée, si ce serveur en tient une
 late = 0.0                # essais : secondes de retard ajoutées à chaque paquet
 
 
@@ -239,6 +245,11 @@ async def talk(line, where, most):
         await announce(line, where, opens, name, 4 * most)
     if letter in (b"V", b"G"):
         await browse(line, where, letter, opens, name)
+    if letter == b"M":
+        if moon:
+            await moon.sit(line, opens, name)
+        else:
+            line.send(b"N", 2)
     if letter != b"R":
         return
     room = rooms.get(name)
@@ -296,9 +307,18 @@ async def main():
     ask.add_argument("--parties", type=int, default=50, help="parties en même temps, au plus")
     ask.add_argument("--par-adresse", type=int, default=16, help="liaisons en même temps depuis une même adresse, au plus ; quatre fois plus d'appels par minute")
     ask.add_argument("--retard", type=float, default=0.0, help="essais : millisecondes de retard ajoutées à chaque paquet")
+    ask.add_argument("--lune", default="", help="fichier de la Lune partagée, créé s'il n'existe pas ; sans lui, ce serveur n'en tient pas")
+    ask.add_argument("--nom", default="Lune", help="nom de cette Lune, donné à sa création")
+    ask.add_argument("--autres-lunes", default="", help="adresses d'autres serveurs qui tiennent une Lune, séparées par des virgules : le jeu les montre dans sa liste")
+    ask.add_argument("--victoire-minimale", type=float, default=120.0, help="essais : secondes sous lesquelles une parcelle ne peut pas être gagnée")
     want = ask.parse_args()
-    global late
+    global late, moon
     late = want.retard / 1000
+    if want.lune:
+        # Lancé à l'écart des autres (-I), Python ne cherche plus à côté de ce fichier.
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        import lune
+        moon = lune.Desk(lune.Moon(want.lune, want.nom, quick=want.victoire_minimale), [each.strip() for each in want.autres_lunes.split(",") if each.strip()])
     server = await asyncio.start_server(lambda r, w: serve(r, w, want), want.adresse, want.port)
     print(f"serveur prêt sur {want.adresse}:{want.port}", flush=True)
     sweeper = asyncio.create_task(sweep())

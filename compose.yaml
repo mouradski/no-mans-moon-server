@@ -1,10 +1,11 @@
-# docker compose up -d     Réglages possibles dans un fichier .env à côté : PORT, PARTIES, PAR_ADRESSE.
+# docker compose up -d     Réglages possibles dans un fichier .env à côté : PORT, PARTIES, PAR_ADRESSE, LUNE.
 name: no-mans-moon
 services:
   serveur:
     build: .
     image: no-mans-moon-server
-    command: ["--parties", "${PARTIES:-50}", "--par-adresse", "${PAR_ADRESSE:-64}"]
+    command: ["--parties", "${PARTIES:-50}", "--par-adresse", "${PAR_ADRESSE:-64}", "--lune", "/donnees/lune.sqlite", "--nom", "${LUNE:-Notre Lune}"]
+    volumes: ["lune:/donnees"]
     ports:
       - "${PORT:-7788}:7788/tcp"
     restart: unless-stopped
@@ -16,3 +17,5 @@ services:
     cpus: 0.75
     logging:
       options: { max-size: "1m", max-file: "2" }
+volumes:
+  lune:
