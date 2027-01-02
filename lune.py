@@ -4,7 +4,7 @@ Tools/serveur.py s'en sert quand on le lance avec --lune <fichier>. Rien ne tour
 Python 3.9 ou plus, sans rien à installer. Tout est dans un fichier SQLite ; le recopier, c'est sauvegarder la Lune.
 
 Un échange : la lettre M, un numéro que la réponse répète (0 : une nouvelle que personne n'a demandée), puis du JSON.
-    {"do": "hello"}                                         {"nonce", "moon": {name, parcels, players, room}, "others": [adresse, ...]}
+    {"do": "hello", edition}                                {"nonce", "moon": {name, parcels, players, room}, "others": [adresse, ...]} ; edition : ce que ce jeu sait bâtir, 1 s'il n'en dit rien
     {"do": "join", name, camp, tint, key}                   première arrivée : {"me": {...}} ; la clé ne voyage que cette fois-là
     {"do": "prove", id, proof}                              retour : la preuve est HMAC-SHA1(clé, nonce) ; {"me": {...}}
     {"do": "map"}                                           plusieurs {"cells": [...]}, puis {"state": [...], "players": [...]}
@@ -13,7 +13,7 @@ Un échange : la lettre M, un numéro que la réponse répète (0 : une nouvelle
     {"do": "leave", ticket, plan, stock, sent}              rentrer d'une des siennes, et la laisser dans cet état
     {"do": "save", ticket, plan, stock, sent}               la même chose sans la quitter : si le jeu s'arrête net, rien n'est perdu
     {"do": "won" ou "lost", ticket, plan, stock, sent}      la fin d'un assaut
-Refus : {"no": raison}. Nouvelles : {"state": [...], "players": [...]} et {"alert": parcelle, "by": nom}.
+Refus : {"no": raison}, dont « old » : cette base a été écrite par un jeu plus récent que le sien, qui en perdrait des morceaux. Nouvelles : {"state": [...], "players": [...]} et {"alert": parcelle, "by": nom}.
 """
 import hashlib
 import hmac
@@ -37,6 +37,9 @@ VALID, QUICK = 4 * 3600.0, 120.0  # durée d'un billet ; aucune parcelle ne se g
 HOMES = 200                       # concessions, au plus
 PLAN = 48 << 10                   # octets d'une base enregistrée
 NAME = 20
+# La plus récente édition du jeu que ce serveur connaisse (Edition, dans Source/Mecha/MechaPlan.h ; Tools/editions.py vérifie que les deux vont ensemble). Une base qui se dit plus
+# récente encore s'ouvre toujours à son joueur, s'il a le jeu qu'il faut ; pour ceux qui l'attaquent, elle compte comme celle-ci : sinon, mentir la rendrait imprenable.
+EDITION = 1
 
 # Les vrais lieux : nom latin, latitude nord, longitude est, rayon en degrés, sorte.
 PLACES = [
@@ -176,6 +179,19 @@ def survey(seed, count=PARCELS):
 
 class No(Exception):
     """Un refus, avec sa raison en un mot."""
+
+
+def edition(said):
+    """Un numéro d'édition venu d'ailleurs ; 1, la première, s'il manque ou ne veut rien dire."""
+    return said if type(said) is int and 1 <= said <= 9999 else 1
+
+
+def written(plan):
+    """L'édition du jeu qui a écrit cette base."""
+    try:
+        return edition(json.loads(plan).get("e"))
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return 1
 
 
 class Moon:
@@ -334,15 +350,18 @@ class Moon:
         self.db.execute("INSERT INTO tickets VALUES(?,?,?,?,?,?,?,?,?)", (ticket, player, parcel["id"], kind, self.clock(), *lent, parcel["owner"]))
         return ticket
 
-    def enter(self, player, number, take):
+    def enter(self, player, number, take, knows=1):
+        """knows : l'édition de son jeu."""
         r = self.parcel(number)
         if r["owner"] != player:
             raise No("not yours")
+        if written(r["plan"]) > knows:
+            raise No("old")
         self.drop(player)
         lent = self.lend(player, take, (0, 0, 0))
         return dict(ticket=self.open(player, r, "visit", lent), parcel=number, relief=r["relief"], plan=r["plan"], stock=lent)
 
-    def attack(self, player, number, take):
+    def attack(self, player, number, take, knows=1):
         r, now = self.parcel(number), self.clock()
         if r["owner"] == player:
             raise No("yours")
@@ -356,6 +375,8 @@ class Moon:
             raise No("barred")
         if self.db.execute("SELECT 1 FROM tickets WHERE parcel=? AND kind='attack' AND player<>? AND start>?", (number, player, now - VALID)).fetchone():
             raise No("busy")
+        if r["owner"] and min(written(r["plan"]), EDITION) > knows:
+            raise No("old")
         self.drop(player)
         lent = self.lend(player, take, START)
         holder = self.db.execute("SELECT name, camp, tint FROM players WHERE id=?", (r["owner"],)).fetchone() if r["owner"] else None
@@ -453,7 +474,7 @@ class Desk:
                 self.post(line, 0, state=state, players=known)
 
     async def sit(self, line, number, body):
-        self.here[line] = 0
+        self.here[line], line.edition = 0, 1
         nonce = secrets.token_bytes(20)
         try:
             while True:
@@ -475,6 +496,7 @@ class Desk:
     def answer(self, line, number, words, nonce):
         moon, what, who = self.moon, words.get("do"), self.here[line]
         if what == "hello":
+            line.edition = edition(words.get("edition"))
             count = moon.db.execute("SELECT COUNT(*) FROM players").fetchone()[0]
             self.post(line, number, nonce=nonce.hex(), moon=dict(name=moon.name, parcels=len(moon.near), players=count, room=max(HOMES - count, 0)), others=self.others)
         elif what in ("join", "prove") and not who:
@@ -498,9 +520,9 @@ class Desk:
         elif what == "me":
             self.post(line, number, me=moon.me(who))
         elif what == "enter":
-            self.post(line, number, go=moon.enter(who, words.get("parcel"), words.get("take")), me=moon.me(who))
+            self.post(line, number, go=moon.enter(who, words.get("parcel"), words.get("take"), line.edition), me=moon.me(who))
         elif what == "attack":
-            go = moon.attack(who, words.get("parcel"), words.get("take"))
+            go = moon.attack(who, words.get("parcel"), words.get("take"), line.edition)
             self.post(line, number, go=go, me=moon.me(who))
             self.spread([go["parcel"]])
             holder, mine = moon.parcel(go["parcel"])["owner"], moon.players(who)[0][1]

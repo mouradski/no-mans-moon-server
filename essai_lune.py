@@ -127,6 +127,24 @@ def rules(folder):
     go = moon.enter(bob, his["home"], [0, 0, 0])
     say("jeu planté en visite : rien n'est perdu", moon.me(bob)["stock"][0] >= have + 100)
 
+    # Deux éditions du jeu sur la même Lune : une base récente ne s'ouvre pas avec un jeu ancien, qui en effacerait ce qu'il ne connaît pas.
+    newer, home = json.dumps({"v": 1, "e": 2, "wells": [1, 0, 0]}), his["home"]
+    say("une base sans numéro, ou au numéro absurde, compte comme la première", [lune.written(p) for p in (None, "", "[]", PLAN, '{"e":"9"}', '{"e":true}', '{"e":-4}', '{"e":1e9}', newer)] == [1] * 8 + [2])
+    go = moon.enter(bob, home, None, 2)
+    moon.leave(bob, go["ticket"], newer, [0, 0, 0], 0)
+    have = moon.me(bob)["stock"]
+    say("jeu ancien, base récente : refusé, sans rien prendre ni effacer", refused("old", moon.enter, bob, home, [50, 0, 0]) and moon.me(bob)["stock"] == have and moon.parcel(home)["plan"] == newer)
+    say("le jeu à jour y entre, et un plus récent aussi", all(moon.enter(bob, home, None, k)["plan"] == newer for k in (2, 3)))
+    now[0] += lune.TRUCE + lune.BARRED + 1
+    moon.db.execute("UPDATE parcels SET plan=? WHERE id=?", (newer, target))
+    moon.drop(bob)
+    known, lune.EDITION = lune.EDITION, 2
+    say("un jeu ancien n'attaque pas une base récente", refused("old", moon.attack, ana, target, [50, 0, 0]) and not moon.db.execute("SELECT 1 FROM tickets WHERE player=?", (ana,)).fetchone())
+    moon.db.execute("UPDATE parcels SET plan=? WHERE id=?", (newer.replace('"e": 2', '"e": 999'), target))
+    say("mentir sur son numéro ne rend pas imprenable", moon.attack(ana, target, None, 2)["holder"] == "Bob")
+    lune.EDITION = known
+    moon.drop(ana)
+
     # Le plein de joueurs.
     count = 2
     try:
@@ -141,12 +159,16 @@ def rules(folder):
 
 
 class Guest(Player):
-    """Un jeu qui parle à la Lune."""
+    """Un jeu qui parle à la Lune. says : ce qu'il ajoute à son bonjour ; les jeux d'avant la 0.9.14 n'y disaient pas leur édition."""
+
+    def __init__(self, **says):
+        super().__init__()
+        self.says = says
 
     async def reach(self, door):
         self.r, self.w = await asyncio.wait_for(asyncio.open_connection(*door), 8)
         self.n = 0
-        return await self.ask(do="hello")
+        return await self.ask(do="hello", **self.says)
 
     async def ask(self, **words):
         self.n += 1
@@ -203,6 +225,17 @@ async def wire(folder):
         thief = Guest()
         await thief.reach(door)
         say("sans la clé, personne n'est Ana", (await thief.ask(do="prove", id=me["id"], proof="0" * 40)) == {"no": "proof"})
+        ticket = (await back.ask(do="enter", parcel=me["home"], take=None))["go"]["ticket"]
+        await back.ask(do="leave", ticket=ticket, plan='{"v":1,"e":7,"wells":[0,0,0]}', stock=[0, 0, 0], sent=0)
+        fresh = {}
+        for says in (dict(), dict(edition=6), dict(edition="7"), dict(edition=7)):
+            late = Guest(**says)
+            nonce = bytes.fromhex((await late.reach(door))["nonce"])
+            await late.ask(do="prove", id=me["id"], proof=hmac.new(bytes.fromhex("ab" * 32), nonce, hashlib.sha1).hexdigest())
+            got = await late.ask(do="enter", parcel=me["home"], take=None)
+            fresh[str(says)] = got.get("no") or "go" in got
+            late.quit()
+        say("le serveur compare l'édition de chaque jeu à celle de la base", list(fresh.values()) == ["old"] * 3 + [True], list(fresh.values()))
         for junk in (b"", b"{", b"[1]", b"\xff\xfe", b"[" * 60000):
             rude = Guest()
             await rude.reach(door)
@@ -224,7 +257,7 @@ async def wire(folder):
 
 async def look(where):
     host, _, port = where.partition(":")
-    got = await Guest().reach((host, int(port or 7788)))
+    got = await Guest(edition=lune.EDITION).reach((host, int(port or 7788)))
     say(f"{host} tient une Lune", isinstance(got, dict) and "moon" in got, got["moon"] if isinstance(got, dict) else got)
 
 if __name__ == "__main__":

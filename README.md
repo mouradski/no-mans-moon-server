@@ -55,6 +55,7 @@ Dans un fichier `.env` à côté de `compose.yaml`, puis `docker compose up -d` 
 - Il n'y a pas de mot de passe : qui connaît l'adresse peut ouvrir une partie, et qui connaît le nom d'une partie peut la rejoindre tant qu'elle n'a pas commencé.
 - Contre les abus : nombre de parties et de liaisons limité, débit freiné à 64 Ko par seconde et par joueur, liaisons muettes raccrochées.
 - `python3 essai_serveur.py` l'essaie comme de vrais joueurs, puis comme des gens mal intentionnés ; il doit finir par `SERVEUR BON`. `python3 essai_lune.py` en fait autant pour la Lune : `LUNE BONNE`.
+- Mets le serveur à jour quand le jeu gagne des bâtiments : `git pull`, puis `docker compose up -d --build`. Une base laissée par un jeu récent ne s'ouvre pas avec un jeu plus ancien, qui en effacerait ce qu'il ne connaît pas ; le joueur est prévenu.
 - La Lune n'a pas de mot de passe non plus : le jeu garde une clé sur le Mac du joueur. Le serveur croit le jeu qui annonce une victoire, après des contrôles simples : à tenir entre gens de confiance.
 
 ---
@@ -114,4 +115,5 @@ In a `.env` file next to `compose.yaml`, then `docker compose up -d`:
 - There is no password: anyone with the address can open a game, and anyone with the name of a game can join it until it starts.
 - Against abuse: limited games and connections, 64 KB per second per player, silent connections dropped.
 - `python3 essai_serveur.py` tests it like real players, then like people with bad intentions; it must end with `SERVEUR BON`. `python3 essai_lune.py` does the same for the Moon: `LUNE BONNE`.
+- Update the server when the game gains new buildings: `git pull`, then `docker compose up -d --build`. A base left by a newer game does not open with an older one, which would erase what it does not know; the player is told to update.
 - The Moon has no password either: the game keeps a key on the player's Mac. The server believes a game that reports a victory, after simple checks: meant for people who trust each other.
